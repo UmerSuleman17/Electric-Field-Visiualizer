@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Electric Field &amp; Potential Visualizer — standalone demo</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:#0b1120; color:#cbd5e1;
+         font-family: ui-sans-serif, system-ui, sans-serif; }
+  header { padding:16px 24px; border-bottom:1px solid #1e293b; }
+  h1 { margin:0; font-size:18px; }
+  header p { margin:4px 0 0; font-size:12px; color:#64748b; }
+  main { display:grid; grid-template-columns:300px 1fr 300px;
+         gap:16px; padding:16px; max-width:1400px; margin:0 auto; }
+  .card { border:1px solid #1e293b; background:#0f172a; border-radius:12px; padding:14px; }
+  .card h2 { margin:0 0 10px; font-size:11px; letter-spacing:.14em;
+             text-transform:uppercase; color:#64748b; }
+  input[type=number] { width:100%; background:#020617; color:#e2e8f0;
+    border:1px solid #334155; border-radius:6px; padding:4px 6px; font-size:13px; }
+  label span { display:block; font-size:10px; color:#64748b;
+               text-transform:uppercase; margin-bottom:2px; }
+  .charge { border:1px solid #1e293b; border-radius:8px; padding:8px;
+            margin-bottom:8px; background:#020617aa; }
+  .charge .top { display:flex; justify-content:space-between;
+                 font-size:12px; margin-bottom:6px; }
+  .row3 { display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px; }
+  button { background:#0284c7; color:#fff; border:0; border-radius:6px;
+           padding:7px 12px; font-size:13px; cursor:pointer; }
+  button.ghost { background:transparent; border:1px solid #334155; color:#cbd5e1; }
+  button:hover { filter:brightness(1.15); }
+  canvas { border-radius:10px; display:block; }
+  .res { display:flex; justify-content:space-between;
+         border-bottom:1px solid #1e293b; padding:5px 0; font-size:13px; }
+  .res:last-child { border:0; }
+  .res b { font-family: ui-monospace, monospace; color:#e2e8f0; font-weight:400; }
+  .muted { font-size:11px; color:#64748b; margin-top:8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Electric Field &amp; Potential Visualizer</h1>
+  <p>Coulomb's law + superposition · k = 8.99×10⁹ N·m²/C² · standalone demo</p>
+</header>
+
+<main>
+  <aside>
+    <div class="card">
+      <h2>Point charges (nC, m)</h2>
+      <div id="charges"></div>
+      <button class="ghost" id="add" style="width:100%">+ Add charge</button>
+    </div>
+    <div class="card" style="margin-top:16px">
+      <h2>Observation point</h2>
+      <div class="row3" style="grid-template-columns:1fr 1fr">
+        <label><span>x (m)</span><input type="number" step=".1" id="ox" value="0"></label>
+        <label><span>y (m)</span><input type="number" step=".1" id="oy" value="1"></label>
+      </div>
+    </div>
+  </aside>
+
+  <section class="card">
+    <h2>Field lines, vectors &amp; potential map</h2>
+    <canvas id="cv" width="700" height="700" style="width:100%;max-width:700px"></canvas>
+    <p class="muted">Background colour = electric potential V (red +, blue −).
+      Cyan curves = field lines traced by RK4 integration. Arrows ∝ √|E|.
+      Yellow cross = observation point.</p>
+  </section>
+
+  <aside>
+    <div class="card">
+      <h2>Results</h2>
+      <div class="res"><span>Eₓ (N/C)</span><b id="rex">—</b></div>
+      <div class="res"><span>Eᵧ (N/C)</span><b id="rey">—</b></div>
+      <div class="res"><span>|E| (N/C)</span><b id="rmag">—</b></div>
+      <div class="res"><span>θ (°)</span><b id="rang">—</b></div>
+      <div class="res"><span>V (V)</span><b id="rv">—</b></div>
+      <p class="muted">Drag a charge onto the canvas to reposition it.</p>
+    </div>
+  </aside>
+</main>
+
+<script>
+/* ───────── physics (mirrors physics.py) ───────── */
+const K = 8.99e9, RMIN = 1e-3, NANO = 1e-9;
+
+function fieldAt(ch, x, y) {
+  let ex = 0, ey = 0;
+  for (const c of ch) {
+    const dx = x - c.x, dy = y - c.y;
+    const r = Math.max(Math.hypot(dx, dy), RMIN);
+    const w = K * c.q * NANO / (r * r * r);
+    ex += w * dx; ey += w * dy;
+  }
+  return [ex, ey];
+}
+
+function potAt(ch, x, y) {
+  let v = 0;
+  for (const c of ch) {
+    const r = Math.max(Math.hypot(x - c.x, y - c.y), RMIN);
+    v += K * c.q * NANO / r;
+  }
+  return v;
+}
+
+function unit(v) { const n = Math.hypot(v[0], v[1]); return n > 1e-12 ? [v[0]/n, v[1]/n] : [0,0]; }
+
+function rk4(ch, p, h) {
+  const k1 = unit(fieldAt(ch, p[0], p[1]));
+  const k2 = unit(fieldAt(ch, p[0] + h*k1[0]/2, p[1] + h*k1[1]/2));
+  const k3 = unit(fieldAt(ch, p[0] + h*k2[0]/2, p[1] + h*k2[1]/2));
+  const k4 = unit(fieldAt(ch, p[0] + h*k3[0],   p[1] + h*k3[1]));
+  return [p[0] + h*(k1[0]+2*k2[0]+2*k3[0]+k4[0])/6,
+          p[1] + h*(k1[1]+2*k2[1]+2*k3[1]+k4[1])/6];
+}
+
+function fieldLines(ch, B, per = 14, step = 0.03, maxSteps = 700, seedR = 0.07) {
+  const pos = ch.filter(c => c.q > 0);
+  const neg = pos.length === 0;
+  const seeds = neg ? ch.filter(c => c.q < 0) : pos;
+  const dir = neg ? -1 : 1;
+  const lines = [];
+  for (const s of seeds) {
+    for (let k = 0; k < per; k++) {
+      const a = 2 * Math.PI * k / per;
+      let p = [s.x + seedR * Math.cos(a), s.y + seedR * Math.sin(a)];
+      const path = [p];
+      for (let n = 0; n < maxSteps; n++) {
+        p = rk4(ch, p, step * dir);
+        if (p[0] < B.x[0] || p[0] > B.x[1] || p[1] < B.y[0] || p[1] > B.y[1]) break;
+        path.push(p);
+        if (ch.some(c => Math.hypot(c.x - p[0], c.y - p[1]) < seedR * 0.8)) break;
+      }
+      if (path.length > 2) lines.push(path);
+    }
+  }
+  return lines;
+}
+
+/* ───────── state ───────── */
+const B = { x: [-2, 2], y: [-2, 2] };
+let charges = [{ q: 1, x: -0.5, y: 0 }, { q: -1, x: 0.5, y: 0 }];
+
+const cv = document.getElementById("cv");
+const ctx = cv.getContext("2d");
+const W = cv.width, H = cv.height;
+const sx = x => (x - B.x[0]) / (B.x[1] - B.x[0]) * W;
+const sy = y => H - (y - B.y[0]) / (B.y[1] - B.y[0]) * H;
+const wx = px => B.x[0] + px / W * (B.x[1] - B.x[0]);
+const wy = py => B.y[0] + (H - py) / H * (B.y[1] - B.y[0]);
+
+const heat = t => {
+  const a = Math.min(1, Math.abs(t));
+  return t > 0
+    ? `rgb(${Math.round(15 + 240*a)},${Math.round(23 + 55*a)},${Math.round(42 + 30*a)})`
+    : `rgb(${Math.round(15 + 45*a)},${Math.round(23 + 110*a)},${Math.round(42 + 205*a)})`;
+};
+
+/* ───────── render ───────── */
+function render() {
+  ctx.fillStyle = "#0b1120";
+  ctx.fillRect(0, 0, W, H);
+
+  // ── potential heatmap
+  const BLOCK = 5;
+  const vals = [];
+  for (let py = 0; py < H; py += BLOCK)
+    for (let px = 0; px < W; px += BLOCK) {
+      const v = potAt(charges, wx(px + BLOCK/2), wy(py + BLOCK/2));
+      vals.push(Math.abs(v));
+    }
+  const sorted = vals.slice().sort((a, b) => a - b);
+  const vmax = sorted[Math.floor(sorted.length * 0.97)] || 1;
+
+  for (let py = 0; py < H; py += BLOCK)
+    for (let px = 0; px < W; px += BLOCK) {
+      const v = potAt(charges, wx(px + BLOCK/2), wy(py + BLOCK/2));
+      ctx.fillStyle = heat(v / vmax);
+      ctx.fillRect(px, py, BLOCK, BLOCK);
+    }
+
+  // ── axes
+  ctx.strokeStyle = "#33415588"; ctx.lineWidth = 1;
+  for (let g = Math.ceil(B.x[0]); g <= B.x[1]; g++) {
+    ctx.beginPath(); ctx.moveTo(sx(g), 0); ctx.lineTo(sx(g), H); ctx.stroke();
+  }
+  for (let g = Math.ceil(B.y[0]); g <= B.y[1]; g++) {
+    ctx.beginPath(); ctx.moveTo(0, sy(g)); ctx.lineTo(W, sy(g)); ctx.stroke();
+  }
+
+  // ── field lines
+  ctx.strokeStyle = "rgba(125,211,252,0.75)";
+  ctx.lineWidth = 1.2;
+  for (const line of fieldLines(charges, B)) {
+    ctx.beginPath();
+    line.forEach(([x, y], i) =>
+      i ? ctx.lineTo(sx(x), sy(y)) : ctx.moveTo(sx(x), sy(y)));
+    ctx.stroke();
+  }
+
+  // ── vectors
+  const N = 20;
+  let maxM = 0;
+  const samp = [];
+  for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) {
+    const x = B.x[0] + (B.x[1]-B.x[0]) * i/N;
+    const y = B.y[0] + (B.y[1]-B.y[0]) * j/N;
+    const E = fieldAt(charges, x, y);
+    const m = Math.hypot(E[0], E[1]);
+    maxM = Math.max(maxM, m);
+    samp.push([x, y, E, m]);
+  }
+  ctx.strokeStyle = "rgba(226,232,240,0.45)";
+  ctx.fillStyle   = "rgba(226,232,240,0.45)";
+  for (const [x, y, E, m] of samp) {
+    if (m < 1e-9) continue;
+    const ux = E[0]/m, uy = E[1]/m;
+    const len = 4 + 11 * Math.sqrt(Math.min(1, m/maxM));
+    const px = sx(x), py = sy(y);
+    const x1 = px - ux*len/2, y1 = py + uy*len/2;
+    const x2 = px + ux*len/2, y2 = py - uy*len/2;
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+    const a = Math.atan2(y2 - y1, x2 - x1);
+    ctx.beginPath();
+    ctx.moveTo(x2, y2);
+    ctx.lineTo(x2 - 3.5*Math.cos(a - 0.4), y2 - 3.5*Math.sin(a - 0.4));
+    ctx.lineTo(x2 - 3.5*Math.cos(a + 0.4), y2 - 3.5*Math.sin(a + 0.4));
+    ctx.closePath(); ctx.fill();
+  }
+
+  // ── charges
+  for (const c of charges) {
+    const px = sx(c.x), py = sy(c.y);
+    ctx.beginPath(); ctx.arc(px, py, 11, 0, 2*Math.PI);
+    ctx.fillStyle = c.q >= 0 ? "#ef4444" : "#3b82f6"; ctx.fill();
+    ctx.strokeStyle = "#f8fafc"; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.fillStyle = "#fff"; ctx.font = "bold 13px sans-serif";
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillText(c.q >= 0 ? "+" : "−", px, py + 0.5);
+  }
+
+  // ── observation point
+  const ox = +document.getElementById("ox").value;
+  const oy = +document.getElementById("oy").value;
+  const px = sx(ox), py = sy(oy);
+  ctx.strokeStyle = "#fbbf24"; ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.moveTo(px - 9, py); ctx.lineTo(px + 9, py);
+  ctx.moveTo(px, py - 9); ctx.lineTo(px, py + 9);
+  ctx.stroke();
+
+  // ── numeric readout
+  const E = fieldAt(charges, ox, oy);
+  const V = potAt(charges, ox, oy);
+  document.getElementById("rex").textContent  = E[0].toExponential(4);
+  document.getElementById("rey").textContent  = E[1].toExponential(4);
+  document.getElementById("rmag").textContent = Math.hypot(E[0], E[1]).toExponential(4);
+  document.getElementById("rang").textContent =
+    (Math.atan2(E[1], E[0]) * 180 / Math.PI).toFixed(2);
+  document.getElementById("rv").textContent   = V.toExponential(4);
+}
+
+/* ───────── charge editor UI ───────── */
+function drawEditor() {
+  const host = document.getElementById("charges");
+  host.innerHTML = "";
+  charges.forEach((c, i) => {
+    const div = document.createElement("div");
+    div.className = "charge";
+    div.innerHTML = `
+      <div class="top">
+        <span style="color:${c.q >= 0 ? "#f87171" : "#60a5fa"}">q${i+1} (${c.q >= 0 ? "+" : "−"})</span>
+        <button class="ghost" style="padding:0 6px;font-size:11px">✕</button>
+      </div>
+      <div class="row3">
+        <label><span>q (nC)</span><input type="number" step=".1" value="${c.q}"></label>
+        <label><span>x (m)</span><input type="number" step=".1" value="${c.x}"></label>
+        <label><span>y (m)</span><input type="number" step=".1" value="${c.y}"></label>
+      </div>`;
+    const [qIn, xIn, yIn] = div.querySelectorAll("input");
+    qIn.oninput = () => { c.q = +qIn.value; render(); };
+    xIn.oninput = () => { c.x = +xIn.value; render(); };
+    yIn.oninput = () => { c.y = +yIn.value; render(); };
+    div.querySelector("button").onclick = () => {
+      if (charges.length > 1) { charges.splice(i, 1); drawEditor(); render(); }
+    };
+    host.appendChild(div);
+  });
+}
+
+document.getElementById("add").onclick = () => {
+  charges.push({ q: 1, x: 0, y: 0 });
+  drawEditor(); render();
+};
+document.getElementById("ox").oninput = render;
+document.getElementById("oy").oninput = render;
+
+/* drag charges on the canvas */
+let dragging = null;
+cv.addEventListener("mousedown", e => {
+  const r = cv.getBoundingClientRect();
+  const mx = (e.clientX - r.left) * W / r.width;
+  const my = (e.clientY - r.top)  * H / r.height;
+  charges.forEach((c, i) => {
+    if (Math.hypot(sx(c.x) - mx, sy(c.y) - my) < 16) dragging = i;
+  });
+});
+cv.addEventListener("mousemove", e => {
+  if (dragging === null) return;
+  const r = cv.getBoundingClientRect();
+  const mx = (e.clientX - r.left) * W / r.width;
+  const my = (e.clientY - r.top)  * H / r.height;
+  charges[dragging].x = +wx(mx).toFixed(2);
+  charges[dragging].y = +wy(my).toFixed(2);
+  drawEditor(); render();
+});
+window.addEventListener("mouseup", () => { dragging = null; });
+
+drawEditor();
+render();
+</script>
+</body>
+</html>
